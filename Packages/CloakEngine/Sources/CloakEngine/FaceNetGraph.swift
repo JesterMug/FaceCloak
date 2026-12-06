@@ -15,17 +15,45 @@ public struct CloakLayout: Sendable {
     public let views: [View]
     /// Reference behaviour: add the change only inside the face box.
     public let pasteInsideFaceOnly: Bool
+    /// Fade the change out with a soft oval around the face, so hair, ears and background stay
+    /// untouched and there is no hard edge. The optimiser sees the mask, so it plans for it.
+    public let faceMask: Bool
+    /// Use each strength's own cap on per-pixel change. Off means the reference's ±15 for every strength.
+    public let strengthLimits: Bool
+    /// How much of the change may be colour rather than brightness (1 = any, as the reference).
+    /// Shifts in hue show strongly on skin, brightness changes read as lighting.
+    public let colourShare: Float
 
     /// Exactly the reference method: one 112 crop of the face box plus a 30 pixel margin.
     public static let reference = CloakLayout(context: 112, contextScale: 0, views: [View(x: 0, y: 0, size: 112)],
-                                              pasteInsideFaceOnly: true)
+                                              pasteInsideFaceOnly: true, faceMask: false, strengthLimits: false,
+                                              colourShare: 1)
 
     /// A 1.5x face square scored through four crops (reference-like, loose and tall, tight, shifted up),
     /// so the cloak still works when someone else's face finder crops the face differently.
     public static let robust = CloakLayout(context: 160, contextScale: 1.5, views: [
         View(x: 20, y: 20, size: 120), View(x: 0, y: 0, size: 160),
         View(x: 27, y: 27, size: 106), View(x: 17, y: 6, size: 130),
-    ], pasteInsideFaceOnly: false)
+    ], pasteInsideFaceOnly: false, faceMask: true, strengthLimits: true,
+       colourShare: ProcessInfo.processInfo.environment["FACECLOAK_COLOUR"].flatMap(Float.init) ?? 0.25)
+
+    /// The soft oval, C x C, 1 inside the face and 0 outside, for the robust square
+    /// (face box = the middle two thirds). Elsewhere all ones.
+    public func maskValues() -> [Float] {
+        let c = context
+        guard faceMask else { return [Float](repeating: 1, count: c * c) }
+        let cx = Float(c) / 2, cy = Float(c) * 0.45
+        let ax = Float(c) * 0.37, ay = Float(c) * 0.47
+        var m = [Float](repeating: 0, count: c * c)
+        for y in 0 ..< c { for x in 0 ..< c {
+            let dx = (Float(x) + 0.5 - cx) / ax, dy = (Float(y) + 0.5 - cy) / ay
+            let r = (dx * dx + dy * dy).squareRoot()
+            // 1 up to r = 0.8, smooth fall to 0 at r = 1.05.
+            let t = min(max((1.05 - r) / 0.25, 0), 1)
+            m[y * c + x] = t * t * (3 - 2 * t)
+        } }
+        return m
+    }
 }
 
 /// Builds the face-feature extractor (ResNet50 + 512-d embedding head) and the
@@ -59,6 +87,7 @@ final class FaceNetGraph {
     let penaltyWeight: MPSGraphTensor     // "const" in the reference (sd)
     let featureWeight: MPSGraphTensor     // "const_diff"
     let threshold: MPSGraphTensor         // DSSIM budget
+    let limit: MPSGraphTensor             // largest change per pixel and channel, 0...255 units
     private(set) var loss: MPSGraphTensor
     private(set) var gradient: MPSGraphTensor
     private(set) var dssim: MPSGraphTensor
@@ -90,6 +119,7 @@ final class FaceNetGraph {
         penaltyWeight = graph.placeholder(shape: [1], dataType: .float32, name: "penaltyWeight")
         featureWeight = graph.placeholder(shape: [1], dataType: .float32, name: "featureWeight")
         threshold = graph.placeholder(shape: [1], dataType: .float32, name: "threshold")
+        limit = graph.placeholder(shape: [1], dataType: .float32, name: "limit")
 
         // Placeholder values so the stored properties are initialised before helper calls.
         let zero = graph.constant(0, dataType: .float32)
@@ -99,14 +129,34 @@ final class FaceNetGraph {
         faceEmbedding = try embed(faceInput, batch: 1)
         imageEmbedding = try embed(views(imageInput), batch: layout.views.count)
 
-        // aimg_raw = (tanh(s + m) / c + 0.5) * 255, perturbation clipped to ±15 per pixel.
+        // aimg_raw = (tanh(s + m) / c + 0.5) * 255, perturbation clipped to ±limit per pixel
+        // (the reference uses 15), then faded out by the face mask.
         let sourceRaw = fromTanh(sourceTanh)
         let unclipped = fromTanh(graph.addition(sourceTanh, modifier, name: nil))
         // min/max rather than clamp: clamp's gradient came back as zero.
-        let delta = graph.minimum(
-            graph.maximum(graph.subtraction(unclipped, sourceRaw, name: nil),
-                          graph.constant(-15, dataType: .float32), name: nil),
-            graph.constant(15, dataType: .float32), name: nil)
+        var raw = graph.subtraction(unclipped, sourceRaw, name: nil)
+        if layout.colourShare < 1 {
+            // Keep the brightness part, shrink the colour part: grey + share * (change - grey).
+            let grey = graph.mean(of: raw, axes: [3], name: nil)
+            raw = graph.addition(grey, graph.multiplication(
+                graph.subtraction(raw, grey, name: nil),
+                graph.constant(Double(layout.colourShare), dataType: .float32), name: nil), name: nil)
+        }
+        let clipped: MPSGraphTensor
+        if layout.strengthLimits {
+            // Smooth cap, limit * tanh(change / limit): a hard clip passes no gradient once a pixel
+            // reaches the cap, and with small caps the loop then cannot bring DSSIM back down.
+            clipped = graph.multiplication(limit, graph.tanh(
+                with: graph.division(raw, limit, name: nil), name: nil), name: nil)
+        } else {
+            clipped = graph.minimum(
+                graph.maximum(raw, graph.negative(with: limit, name: nil), name: nil),
+                limit, name: nil)
+        }
+        let side = NSNumber(value: layout.context)
+        let maskData = layout.maskValues().withUnsafeBufferPointer { Data(buffer: $0) }
+        let mask = graph.constant(maskData, shape: [1, side, side, 1], dataType: .float32)
+        let delta = graph.multiplication(clipped, mask, name: nil)
         let adv = graph.addition(sourceRaw, delta, name: "cloaked")
         cloakedImage = adv
 
@@ -365,9 +415,9 @@ final class FaceNetGraph {
     }
 
     func step(modifier m: [Float], sourceTanh s: MPSGraphTensorData, sourceEmbedding e: MPSGraphTensorData,
-              penalty: Float, featureWeight fw: Float, threshold th: Float) -> StepResult {
+              penalty: Float, featureWeight fw: Float, threshold th: Float, limit lim: Float) -> StepResult {
         if stepExecutable == nil {
-            stepExecutable = executable([modifier, sourceTanh, sourceEmbedding, penaltyWeight, featureWeight, threshold],
+            stepExecutable = executable([modifier, sourceTanh, sourceEmbedding, penaltyWeight, featureWeight, threshold, limit],
                                         [loss, gradient, dssim, featureDistance, cloakedImage])
         }
         let c = NSNumber(value: context)
@@ -378,6 +428,7 @@ final class FaceNetGraph {
             penaltyWeight: tensorData([penalty], shape: [1]),
             featureWeight: tensorData([fw], shape: [1]),
             threshold: tensorData([th], shape: [1]),
+            limit: tensorData([lim], shape: [1]),
         ])
         return StepResult(loss: r[loss]![0], gradient: r[gradient]!, dssim: r[dssim]![0],
                           featureDistance: r[featureDistance]![0], cloaked: r[cloakedImage]!)

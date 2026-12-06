@@ -11,10 +11,18 @@ public enum CloakStrength: String, CaseIterable, Sendable, Codable, Identifiable
         switch self { case .low: 0.004; case .mid: 0.012; case .high: 0.017 }
     }
     public var steps: Int {
-        switch self { case .low: 40; case .mid: 75; case .high: 150 }
+        switch self { case .low: 80; case .mid: 100; case .high: 150 }
     }
     public var learningRate: Float {
         switch self { case .low: 25; case .mid: 20; case .high: 15 }
+    }
+    /// Largest change to any pixel and channel, in 0...255 levels, at the working resolution.
+    /// The reference allows 15 at every strength. On large faces the change is scaled up into
+    /// broad patches of light and shade, and 15 levels there reads as a change of face shape,
+    /// which DSSIM barely notices. So each strength gets its own, smaller cap.
+    public var maxChange: Float {
+        if let v = ProcessInfo.processInfo.environment["FACECLOAK_LIMIT_\(rawValue.uppercased())"].flatMap(Float.init) { return v }
+        return switch self { case .low: 4; case .mid: 6; case .high: 10 }
     }
 }
 
@@ -80,17 +88,17 @@ struct CloakOptimizer {
         var accDelta = [Float](repeating: 0, count: n)
 
         let th = strength.threshold
+        let limit = net.layout.strengthLimits ? strength.maxChange : 15
         var featureWeight: Float = 1
         var outside: Float = 1
         var best = Result(cloaked: sourceRaw, featureDistance: 0, dssim: 0)
-        var last: FaceNetGraph.StepResult?
 
         let trace = ProcessInfo.processInfo.environment["FACECLOAK_TRACE"] != nil
         var t = Date()
         for it in 1 ... strength.steps {
             if isCancelled() { throw CloakError.cancelled }
             let r = net.step(modifier: modifier, sourceTanh: sourceTanhData, sourceEmbedding: embeddingData,
-                             penalty: Self.penalty, featureWeight: featureWeight, threshold: th)
+                             penalty: Self.penalty, featureWeight: featureWeight, threshold: th, limit: limit)
             let g = r.gradient
             if trace {
                 let gn = g.map { $0 * $0 }.reduce(0, +).squareRoot()
@@ -126,13 +134,12 @@ struct CloakOptimizer {
             if r.dssim <= th * 1.1 && r.featureDistance > best.featureDistance {
                 best = Result(cloaked: r.cloaked, featureDistance: r.featureDistance, dssim: r.dssim)
             }
-            last = r
             progress(CloakProgress(step: it, totalSteps: strength.steps, dssim: r.dssim,
                                    featureDistance: r.featureDistance))
         }
-        if let last, best.featureDistance < 0.3, last.dssim < 0.015, last.featureDistance > best.featureDistance {
-            best = Result(cloaked: last.cloaked, featureDistance: last.featureDistance, dssim: last.dssim)
-        }
+        // No fallback past the budget: the reference keeps the last step when nothing within the
+        // budget moved the face far (save_last_on_failed), which let Low spend up to ~4x its budget.
+        // A strength never goes over its own budget. A weak result is reported as weak instead.
         best.cloaked = best.cloaked.map { min(max($0, 0), 255) }
         return best
     }

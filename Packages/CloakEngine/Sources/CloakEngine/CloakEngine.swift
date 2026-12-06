@@ -31,6 +31,16 @@ public struct CloakResult: Sendable {
     public let changes: Photo
 
     public func pngData() throws -> Data { try cloaked.pngData() }
+
+    /// How alike the face model finds the saved photo and the original: cosine similarity,
+    /// from the round trip when the face was found again. 1 = unchanged.
+    public var matchScore: Float {
+        roundTripDistance.map { 1 - $0 / 2 } ?? cropCosine
+    }
+
+    /// The cloak stayed within its budget but barely moved the face. Shown as weak protection
+    /// rather than quietly spending more than the strength allows.
+    public var isWeak: Bool { matchScore >= 0.6 }
 }
 
 /// Fully on-device face cloaking. One instance holds the GPU graph, so make one and reuse it.
@@ -167,7 +177,7 @@ public actor CloakEngine {
         let e = net.viewEmbeddings(of: raw)
         let r = net.step(modifier: modifier, sourceTanh: net.tensorData(st, shape: [1, side, side, 3]),
                          sourceEmbedding: net.tensorData(e, shape: [NSNumber(value: net.layout.views.count), 512]),
-                         penalty: CloakOptimizer.penalty, featureWeight: featureWeight, threshold: threshold)
+                         penalty: CloakOptimizer.penalty, featureWeight: featureWeight, threshold: threshold, limit: 15)
         return (r.loss, r.gradient, r.dssim, r.featureDistance)
     }
 
@@ -186,7 +196,9 @@ public actor CloakEngine {
         // Scale the change back up to the square's size in photo pixels and add it.
         let deltaSmall = zip(best.cloaked, source).map { $0 - $1 }
         let s = r.squareSide
-        let delta = ImageOps.resize(deltaSmall, w: c, h: c, to: s, s)
+        // Scaling up can ring past the cap at sharp edges, so clamp to the strength's limit again.
+        let cap = layout.strengthLimits ? strength.maxChange : 15
+        let delta = ImageOps.resize(deltaSmall, w: c, h: c, to: s, s).map { min(max($0, -cap), cap) }
         var px = photo.pixels
         for row in 0 ..< s {
             for col in 0 ..< s {

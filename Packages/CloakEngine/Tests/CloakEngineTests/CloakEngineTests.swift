@@ -55,7 +55,11 @@ private func syntheticFace(side: Int = 112) -> [Float] {
 @Test(.enabled(if: modelBase != nil)) func cloakMovesEmbeddingWithinBudget() async throws {
     let engine = try CloakEngine(weightsBase: modelBase!)
     for strength in CloakStrength.allCases {
-        let r = try await engine.cloakAligned(syntheticFace(side: engine.layout.context), strength: strength)
+        let input = syntheticFace(side: engine.layout.context)
+        let r = try await engine.cloakAligned(input, strength: strength)
+        // No pixel changes by more than the strength's cap (no fallback past the budget either).
+        let maxChange = zip(r.face, input).map { abs($0 - $1) }.max() ?? 0
+        #expect(maxChange <= strength.maxChange + 0.01, "\(strength) changed a pixel by \(maxChange)")
         // Squared distance between unit vectors: 0 = same, 2 = unrelated. The cloak should go far.
         #expect(r.distance > 1, "\(strength) reached only \(r.distance)")
         #expect(r.dssim <= strength.threshold * 1.1 + 1e-4, "\(strength) DSSIM \(r.dssim)")
