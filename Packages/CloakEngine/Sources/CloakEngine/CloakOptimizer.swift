@@ -19,10 +19,12 @@ public enum CloakStrength: String, CaseIterable, Sendable, Codable, Identifiable
     /// Largest change to any pixel and channel, in 0...255 levels, at the working resolution.
     /// The reference allows 15 at every strength. On large faces the change is scaled up into
     /// broad patches of light and shade, and 15 levels there reads as a change of face shape,
-    /// which DSSIM barely notices. So each strength gets its own, smaller cap.
+    /// which DSSIM barely notices. So each strength gets its own cap. Since 0.3.0 the change is
+    /// also smoothed, mostly brightening, and kept out of the zones where shade reads as age
+    /// (see `AgeMask`), so these caps can sit a little higher than 0.2.0's 4/6/10.
     public var maxChange: Float {
         if let v = ProcessInfo.processInfo.environment["FACECLOAK_LIMIT_\(rawValue.uppercased())"].flatMap(Float.init) { return v }
-        return switch self { case .low: 4; case .mid: 6; case .high: 10 }
+        return switch self { case .low: 8; case .mid: 11; case .high: 15 }
     }
 }
 
@@ -52,14 +54,18 @@ struct CloakOptimizer {
     /// so try a few starts and keep the best. (The reference does one.)
     var attempts = 3
 
-    func run(face: [Float], progress: (CloakProgress) -> Void,
+    /// `mask`: C x C, where the change may go (0...1). Nil = the layout's default.
+    func run(face: [Float], mask: [Float]? = nil, progress: (CloakProgress) -> Void,
              isCancelled: () -> Bool) throws -> Result {
+        let side = NSNumber(value: net.context)
+        let maskData = net.tensorData(mask ?? net.layout.maskValues(), shape: [1, side, side, 2])
         let envSeed = ProcessInfo.processInfo.environment["FACECLOAK_SEED"].flatMap { UInt64($0) }
         let envAttempts = ProcessInfo.processInfo.environment["FACECLOAK_ATTEMPTS"].flatMap { Int($0) }
         let count = max(1, envAttempts ?? attempts)
         var best: Result?
         for a in 0 ..< count {
-            let r = try runOnce(face: face, seed: (envSeed ?? seed) &+ UInt64(a), isCancelled: isCancelled) { p in
+            let r = try runOnce(face: face, mask: maskData, seed: (envSeed ?? seed) &+ UInt64(a),
+                                isCancelled: isCancelled) { p in
                 progress(CloakProgress(step: a * strength.steps + p.step, totalSteps: count * strength.steps,
                                        dssim: p.dssim, featureDistance: p.featureDistance))
             }
@@ -68,7 +74,7 @@ struct CloakOptimizer {
         return best!
     }
 
-    private func runOnce(face: [Float], seed: UInt64, isCancelled: () -> Bool,
+    private func runOnce(face: [Float], mask: MPSGraphTensorData, seed: UInt64, isCancelled: () -> Bool,
                          progress: (CloakProgress) -> Void) throws -> Result {
         let n = face.count
         let c = FaceNetGraph.tanhConstant
@@ -98,7 +104,8 @@ struct CloakOptimizer {
         for it in 1 ... strength.steps {
             if isCancelled() { throw CloakError.cancelled }
             let r = net.step(modifier: modifier, sourceTanh: sourceTanhData, sourceEmbedding: embeddingData,
-                             penalty: Self.penalty, featureWeight: featureWeight, threshold: th, limit: limit)
+                             penalty: Self.penalty, featureWeight: featureWeight, threshold: th, limit: limit,
+                             mask: mask)
             let g = r.gradient
             if trace {
                 let gn = g.map { $0 * $0 }.reduce(0, +).squareRoot()

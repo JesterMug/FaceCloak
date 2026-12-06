@@ -94,3 +94,32 @@ Original NASA photo (190 px face), redone from a PNG of the PIL-decoded pixels. 
 
 Against Fawkes on the worse crop (Fawkes 0.16 / 1.60 / 1.60): now 0.47 / 1.13 / 1.71. FaceCloak no longer beats Fawkes at Medium. It changes the photo far less: largest pixel change 4 / 6 / 10 against Fawkes' 22 / 23 / 24.
 
+
+## 6. Same person, same age: 0.3.0 (7 Dec 2026)
+
+Problem: 0.2.0 made faces look older and a bit deformed. At 1:1 its change sat as dark lines along the smile lines, under the eyes, at the mouth corners, above the lip and on the forehead. Fix in DECISIONS (7 Dec, 0.3.0). The comparison image is `docs/images/before-after-400px.jpg`.
+
+Large face (the 664 px headshot), MTCNN judge, extractor_2 with extractor_0 in brackets. The round trip is `cloak-cli`'s own re-detect.
+
+| | Subtle / Low | Balanced / Medium | Strong / High |
+|---|---|---|---|
+| 0.2.0 judge | 0.72 (0.42) | 1.37 (0.96) | 1.94 (1.54) |
+| 0.3.0 judge | 0.46 (0.32) | 0.78 (0.58) | 1.11 (0.87) |
+| 0.2.0 round trip | 0.85 | 2.01 | 2.58 |
+| 0.3.0 round trip | 0.43 | 0.85 | 1.19 |
+| 0.3.0 largest pixel change | 8 | 11 | 15 |
+| 0.3.0 mean change on the face box | 2.6 | 3.7 | 4.9 |
+| 0.3.0 DSSIM, face box at full size / at 400 px | 0.0011 / 0.0044 | 0.0020 / 0.0090 | 0.0027 / 0.0140 |
+| 0.3.0 time | 8 s | 8 s | 14 s |
+
+Original NASA photo (190 px face), MTCNN judge: 0.3.0 gives 0.35 (0.27) / 0.65 (0.46) / 0.91 (0.69), against 0.2.0's 0.47 / 1.13 / 1.71 and Fawkes' 0.16 / 1.60 / 1.60. 0.3.0 still beats Fawkes at Low, but is behind at Medium and High. Fawkes changes pixels by up to 24 levels to get there.
+
+By eye at 1:1 and at 400x400, on the headshot only:
+- Under the eyes: no added shading or bags at any strength. Strong is very slightly brighter there.
+- Smile lines and mouth corners: no deepening. 0.2.0's dark line along the right smile line is gone.
+- Forehead and between the brows: no added lines.
+- Skin: no mottling or colour patches at Subtle. Balanced and Strong show soft, broad patches of light at 1:1, and the chin and jaw are a little darker at Strong. At 400x400 all three look like the original.
+
+Peak memory footprint 1.02 GB (cloak-cli, Strong, `time -l`), up from 0.96 GB. The extra is the blur and the second mask channel.
+
+Protection fell about 40% from 0.2.0. Subtle now nearly always shows the "Weak protection" notice (match score above 60%). That is the honest trade for the default looking like the person.

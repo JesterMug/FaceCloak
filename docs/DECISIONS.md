@@ -41,3 +41,11 @@
 - Cost: about a third less movement on large faces, and FaceCloak no longer beats Fawkes at Medium on the worse crop. Honest trade: Fawkes' Medium and High change pixels by up to 24 levels.
 - Not done: exporting at a smaller size by default, or computing the change at a higher working resolution. The network sees the face at 112 px, so the change has to live at that scale whatever the working size.
 
+**7 Dec 2026. Same person, same age (0.3.0).** 0.2.0 made faces look older: its change settled as dark lines along the smile lines, under the eyes, at the mouth corners and on the forehead (RESULTS section 6). Changes, robust layout only:
+- Gaussian blur on the change inside the graph (sigma 3 px at the 160 px working size), so it reads as soft light, not texture or creases.
+- Darkening limited to a quarter of the brightening cap. Dark detail is what reads as age; broad brightening reads as lighting.
+- Age zones from Apple Vision landmarks (eyes, brows, nose, lips), sized by the distance between the eyes and feathered: under-eye ellipses, nasolabial capsules, mouth corners, forehead, glabella. In them the change may only brighten, at half the cap. The mask is a second graph input with separate brighten and darken channels. Without landmarks the plain oval is used. `cloak-cli mask` draws it.
+- Colour share 0.25 to 0.15.
+- Caps 4/6/10 to 8/11/15. With darkening and the zones held back, the larger caps buy back some movement without visible change. Tried: caps 4/6/10 with the mask (no visible artefacts, but round trip 0.21/0.51/0.89 and dark blobs on the jaw at sigma 2), darken 0.5 (dark jaw patch), darken 0.35 (blush and bruise colour on cheeks at Medium), zone brightening 0.8 (washed-out under-eyes).
+- Strengths renamed Subtle / Balanced / Strong, and Subtle is the default because it looks the most natural. Subtle usually trips the weak-protection notice, which is honest.
+- Cost: about 40% less movement than 0.2.0 on the large face (MTCNN judge 0.46/0.78/1.11 against 0.72/1.37/1.94).

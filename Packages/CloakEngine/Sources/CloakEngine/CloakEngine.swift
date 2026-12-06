@@ -177,7 +177,8 @@ public actor CloakEngine {
         let e = net.viewEmbeddings(of: raw)
         let r = net.step(modifier: modifier, sourceTanh: net.tensorData(st, shape: [1, side, side, 3]),
                          sourceEmbedding: net.tensorData(e, shape: [NSNumber(value: net.layout.views.count), 512]),
-                         penalty: CloakOptimizer.penalty, featureWeight: featureWeight, threshold: threshold, limit: 15)
+                         penalty: CloakOptimizer.penalty, featureWeight: featureWeight, threshold: threshold, limit: 15,
+                         mask: net.tensorData(net.layout.maskValues(), shape: [1, side, side, 2]))
         return (r.loss, r.gradient, r.dssim, r.featureDistance)
     }
 
@@ -190,8 +191,9 @@ public actor CloakEngine {
         let c = layout.context
         let source = square(photo, r, size: c, faceOnly: layout.pasteInsideFaceOnly)
 
+        let mask = await changeMask(photo, rect: rect, region: r)
         let optimizer = CloakOptimizer(net: net, strength: strength)
-        let best = try optimizer.run(face: source, progress: progress, isCancelled: { Task.isCancelled })
+        let best = try optimizer.run(face: source, mask: mask, progress: progress, isCancelled: { Task.isCancelled })
 
         // Scale the change back up to the square's size in photo pixels and add it.
         let deltaSmall = zip(best.cloaked, source).map { $0 - $1 }
@@ -240,6 +242,44 @@ public actor CloakEngine {
                            optimizedFeatureDistance: best.featureDistance, dssim: best.dssim,
                            cropCosine: cosine, roundTripDistance: roundTrip,
                            seconds: Date().timeIntervalSince(start), changes: changes)
+    }
+
+    /// Where the change may go: away from the zones that read as age, found with face landmarks.
+    /// Falls back to the layout's plain oval when landmarks are not found. Nil for the reference layout.
+    func changeMask(_ photo: Photo, rect: CGRect, region r: FaceRegion) async -> [Float]? {
+        guard layout.faceMask, ProcessInfo.processInfo.environment["FACECLOAK_AGEMASK"] != "0" else { return nil }
+        guard let lm = await FaceLandmarks.detect(in: photo, near: rect) else { return nil }
+        return AgeMask.values(lm, square: r, context: layout.context)
+    }
+
+    /// Debug: the working square of a photo with the change mask drawn over it
+    /// (dimmed and tinted red where the cloak may not change the photo).
+    public func maskPreview(_ photo: Photo) async throws -> Photo {
+        let rect = try await detectFace(photo)
+        let r = region(for: rect, in: photo, layout: layout)
+        let c = layout.context
+        let mask = await changeMask(photo, rect: rect, region: r) ?? layout.maskValues()
+        let s = r.squareSide
+        // Channel 0: may brighten, 1: may darken. Shown: red where neither, amber where brighten only.
+        let big = ImageOps.resize(stride(from: 0, to: mask.count, by: 2).flatMap { [mask[$0], mask[$0 + 1], 0] },
+                                  w: c, h: c, to: s, s)
+        var px = [UInt8](repeating: 0, count: s * s * 4)
+        for row in 0 ..< s {
+            for col in 0 ..< s {
+                let ix = r.squareX + col, iy = r.squareY + row
+                let o = (row * s + col) * 4
+                px[o + 3] = 255
+                guard ix >= 0, ix < photo.width, iy >= 0, iy < photo.height else { continue }
+                let up = min(max(big[(row * s + col) * 3], 0), 1), down = min(max(big[(row * s + col) * 3 + 1], 0), 1)
+                let p = (iy * photo.width + ix) * 4
+                let tint: [Float] = [90 * (1 - down), 50 * (up - down), 0]
+                for ch in 0 ..< 3 {
+                    let v = Float(photo.pixels[p + ch]) * (0.45 + 0.55 * down) + max(tint[ch], 0)
+                    px[o + ch] = UInt8(min(max(v, 0), 255))
+                }
+            }
+        }
+        return Photo(width: s, height: s, pixels: px)
     }
 
     static func assertOffMain() {

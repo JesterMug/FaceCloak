@@ -17,7 +17,7 @@ final class CloakModel {
     }
 
     var phase: Phase = .empty
-    var strength: CloakStrength = .mid
+    var strength: CloakStrength = .low
     var isImporting = false
     var isExporting = false
     var savedMessage: String?

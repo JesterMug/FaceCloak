@@ -163,7 +163,7 @@ struct AboutView: View {
                     section("What it can’t do",
                             "Cloaking raises the bar for anyone scraping photos to build a face database. It is not a guarantee. Research has shown that newer or retrained recognition models can learn to see through cloaks. FaceCloak targets one face model, so others may be less affected. Photos you have already posted without a cloak stay matchable.")
                     section("Tips",
-                            "Save as PNG and upload that file. Medium is the best balance. High is stronger but can leave visible blotches on skin. Some sites shrink or recompress uploads, which can weaken the cloak.")
+                            "Save as PNG and upload that file. Subtle keeps you looking like you. Balanced and Strong protect more but can leave soft patches of light on close-ups. Some sites shrink or recompress uploads, which can weaken the cloak.")
                     section("Credits",
                             "The method follows Fawkes, a research project by the SAND Lab at the University of Chicago, and uses its face model (BSD licence, Copyright 2020 SAND Lab).")
                 }

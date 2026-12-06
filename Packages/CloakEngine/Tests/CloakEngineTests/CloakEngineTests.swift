@@ -61,7 +61,9 @@ private func syntheticFace(side: Int = 112) -> [Float] {
         let maxChange = zip(r.face, input).map { abs($0 - $1) }.max() ?? 0
         #expect(maxChange <= strength.maxChange + 0.01, "\(strength) changed a pixel by \(maxChange)")
         // Squared distance between unit vectors: 0 = same, 2 = unrelated. The cloak should go far.
-        #expect(r.distance > 1, "\(strength) reached only \(r.distance)")
+        // Subtle (low) trades reach for looks since 0.3.0, so it only has to clear the weak line.
+        let reach: Float = strength == .low ? 0.6 : 1
+        #expect(r.distance > reach, "\(strength) reached only \(r.distance)")
         #expect(r.dssim <= strength.threshold * 1.1 + 1e-4, "\(strength) DSSIM \(r.dssim)")
     }
 }

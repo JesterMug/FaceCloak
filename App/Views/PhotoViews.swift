@@ -32,13 +32,13 @@ struct PhotoCanvas: View {
 
 extension CloakStrength {
     var title: LocalizedStringKey {
-        switch self { case .low: "Low"; case .mid: "Medium"; case .high: "High" }
+        switch self { case .low: "Subtle"; case .mid: "Balanced"; case .high: "Strong" }
     }
     var detail: LocalizedStringKey {
         switch self {
-        case .low: "Hardly visible. Light protection, weak on some photos."
-        case .mid: "Recommended. A good balance for most photos."
-        case .high: "Strongest protection. Faint mottling may show on skin."
+        case .low: "Recommended. Looks like you. Light protection, weak on some photos."
+        case .mid: "More protection. Skin may look a touch brighter in places."
+        case .high: "Most protection. Soft patches of light may show on close-ups."
         }
     }
 }

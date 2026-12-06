@@ -12,7 +12,7 @@ FaceCloak is a native SwiftUI port of [Fawkes](https://github.com/Shawn-Shan/faw
 
 1. Open or drop a photo (⌘O, or drag it onto the window).
 2. Apple Vision finds the largest face.
-3. Pick a strength: **Low**, **Medium** (recommended) or **High**.
+3. Pick a strength: **Subtle** (the default), **Balanced** or **Strong**.
 4. FaceCloak changes the face area within a fixed visibility budget, steering a face-recognition model's view of the face as far from the original as it can.
 5. Compare **Original**, **Cloaked** and **Changes** (the difference, brightened 10x). Zoom to the face. Click and hold to flash the original.
 6. Save or share the cloaked photo as a PNG. Location, camera and other metadata are dropped.
@@ -21,29 +21,29 @@ A typical photo takes 3 to 10 seconds on an M2 Pro.
 
 | Strength | Visibility budget (DSSIM) | Largest change per pixel | Steps | Notes |
 |---|---|---|---|---|
-| Low | 0.004 | 4 levels | 80 | Hardly visible. Light protection, weak on some photos (the app says so). |
-| Medium | 0.012 | 6 levels | 100 | Recommended. Faint mottling on skin if you look closely. |
-| High | 0.017 | 10 levels | 150 | Strongest. Visible patchy shading on skin. |
+| Subtle | 0.004 | 8 levels | 80 | Default. Looks like you. Light protection, often reported as weak (the app says so). |
+| Balanced | 0.012 | 11 levels | 100 | More protection. Skin may look a touch brighter in places. |
+| Strong | 0.017 | 15 levels | 150 | Most protection. Soft patches of light on close-ups. |
 
 No strength ever goes over its own budget. When a strength can't move a face far within it, the result screen says the protection is weak instead of quietly changing the photo more.
 
 ![Before and after the visibility fix, as a 400x400 profile picture](docs/images/before-after-400px.jpg)
 
-*Version 0.1.0 (top) against the current version (bottom) on a public-domain NASA portrait with a 664 px face.*
+*Version 0.2.0 (top) against 0.3.0 (bottom) at 400x400, on a public-domain NASA portrait with a 664 px face. 0.2.0 added shade along smile lines, under the eyes and above the lip, which read as older. 0.3.0 keeps those areas out of the change.*
 
 ## Limits
 
 Please read these. Cloaking is an arms race, and the defender moves first.
 
 - **Adaptive models can learn to see through it.** Radiya-Dixit, Hong, Carlini and Tramèr, ["Data Poisoning Won't Save You From Facial Recognition"](https://arxiv.org/abs/2106.14851) (ICLR 2022), show that a model trainer who knows about Fawkes-style cloaks can train robustly against them, and that newer face models, trained after the cloak was made, are often unaffected by it. A cloak you publish today must hold against every model built in the future. It probably won't.
-- **It only targets one face model.** FaceCloak optimises against Fawkes' `extractor_2` (a ResNet50). Fawkes also uses a second model (`extractor_0`, EfficientNet-B5) at Medium and High. FaceCloak does not yet. Transfer to other models is partial (see [Results](#results)).
+- **It only targets one face model.** FaceCloak optimises against Fawkes' `extractor_2` (a ResNet50). Fawkes also uses a second model (`extractor_0`, EfficientNet-B5) at its Medium and High. FaceCloak does not yet. Transfer to other models is partial (see [Results](#results)).
 - **Crops matter.** A cloak tuned to one face crop weakens when a scraper crops the face differently. FaceCloak optimises over four crops at once to reduce this, but it cannot cover every detector.
-- **Invisible and strong pull against each other.** To keep faces looking like themselves, FaceCloak changes them less than Fawkes does. On some photos Low barely moves the face, and the app says so.
+- **Invisible and strong pull against each other.** To keep faces looking like themselves, FaceCloak changes them less than Fawkes does. Since 0.3.0 FaceCloak gives up roughly 40% of 0.2.0's movement so that faces keep their age and shape. Subtle often barely moves the face, and the app says so.
 - **Recompression weakens it.** Sites that heavily resize or JPEG-compress uploads blur the change. FaceCloak saves PNG to avoid adding loss itself.
 - **One face per photo.** The largest face is cloaked. Others are left alone.
 - **Photos already online stay as they are.** Cloaking helps only for photos you publish from now on, and only if most of your new photos are cloaked.
 
-Use **Medium** unless you have a reason not to. High is stronger against the model it targets but the blotches are visible on close inspection.
+**Subtle** is the default because it keeps you looking like you. Use **Balanced** or **Strong** when protection matters more than a perfect close-up.
 
 ## How it works
 
@@ -52,7 +52,7 @@ Use **Medium** unless you have a reason not to. High is stronger against the mod
 | Face finding | Apple Vision `DetectFaceRectanglesRequest`. Largest face, at least 30 px. |
 | Face model | Fawkes `extractor_2`: Keras ResNet50 plus a 512-d dense head, BatchNorm folded into the convolutions at conversion time, stored as fp16 (80 MB). Rebuilt layer by layer in MPSGraph. Output matches TensorFlow to cosine 1.000000 (fp32) and 0.99998 (fp16). |
 | Optimiser | The Fawkes 1.0.4 loop: perturbation in tanh space, loss = penalty × max(DSSIM − budget, 0)² − weight × feature distance, Adadelta with a sign-step restart, adaptive weighting around the budget. Gradients come from MPSGraph automatic differentiation (checked against TensorFlow: cosine 1.0000). |
-| Visibility limits | Fawkes lets every pixel move ±15 levels. On a large face that change is scaled up into broad patches of light, shade and colour that read as a different face shape, and DSSIM barely notices them. FaceCloak caps the change per strength (4, 6, 10 levels) with a smooth cap that keeps gradients alive, keeps it mostly to brightness (colour at a quarter), and fades it out with a soft oval around the face so hair, ears and background stay untouched. All three are part of the graph, so the optimiser plans for them. The `--reference` mode in `cloak-cli` keeps Fawkes' exact behaviour. |
+| Visibility limits | Fawkes lets every pixel move ±15 levels. On a large face that change is scaled up into broad patches of light, shade and colour that read as a different face shape, and DSSIM barely notices them. FaceCloak caps the change per strength (8, 11, 15 levels) with a smooth cap that keeps gradients alive, blurs it so it reads as soft light rather than texture, keeps it mostly to brightness (colour at 15%), lets it darken only a quarter as far as it brightens, and fades it out with a soft oval around the face so hair, ears and background stay untouched. Apple Vision face landmarks mark the zones where shade reads as age (under the eyes, smile lines, mouth corners, forehead, between the brows): there the change may only brighten, at half strength. All three are part of the graph, so the optimiser plans for them. The `--reference` mode in `cloak-cli` keeps Fawkes' exact behaviour. |
 | Robust crops | Instead of Fawkes' single crop, FaceCloak works on a square 1.5x the face box, scaled to 160 px, and averages the feature loss over four shifted and scaled 112 px crops of it. Crops are differentiable sampling-matrix products inside the graph. |
 | Seeds | Three seeded starts per photo, keeping the one that moved the face furthest within budget. Same photo and strength give the same output. Never a fallback past the budget. |
 | Output | The change is pasted back into the full-resolution photo. The rest of the photo is untouched. PNG without metadata. |
@@ -99,10 +99,11 @@ Measured on an M2 Pro against Python Fawkes 1.0.4 (TensorFlow 2.15, CPU). Full d
 | | Low | Medium | High |
 |---|---|---|---|
 | FaceCloak 0.1.0 | 1.19 (0.71) | 2.14 (1.62) | 2.29 (1.77) |
-| FaceCloak now | 0.72 (0.42) | 1.37 (0.96) | 1.94 (1.54) |
-| Largest pixel change, 0.1.0 / now | 25 / 4 | 26 / 6 | 28 / 10 |
+| FaceCloak 0.2.0 | 0.72 (0.42) | 1.37 (0.96) | 1.94 (1.54) |
+| FaceCloak 0.3.0 (Subtle / Balanced / Strong) | 0.46 (0.32) | 0.78 (0.58) | 1.11 (0.87) |
+| Largest pixel change, 0.1.0 / 0.2.0 / 0.3.0 | 25 / 4 / 8 | 26 / 6 / 11 | 28 / 10 / 15 |
 
-Version 0.1.0 visibly reshaped faces this size at every strength. The current version gives up about a third of the movement to stay hard to see.
+Version 0.1.0 visibly reshaped faces this size at every strength. 0.2.0 kept the shape but made faces look older. 0.3.0 keeps age and shape and gives up about 40% of 0.2.0's movement for it. See `docs/RESULTS.md` section 6.
 
 These numbers come from one photo and the models the tools themselves use. They say the port is faithful and fast. They do not say any real-world system is fooled.
 

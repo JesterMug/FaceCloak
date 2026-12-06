@@ -9,7 +9,7 @@ Read this first. `README.md` is the public description. Decisions and measuremen
 
 ## What it is
 
-One screen: choose or drop a photo, Vision finds the largest face, the user picks Low, Medium or High, the app cloaks the face, shows original, cloaked and the brightened changes, and saves or shares a PNG. No accounts, no network, no analytics. The Mac app is sandboxed without the network entitlement.
+One screen: choose or drop a photo, Vision finds the largest face, the user picks Subtle (default), Balanced or Strong (`low`, `mid`, `high` in code), the app cloaks the face, shows original, cloaked and the brightened changes, and saves or shares a PNG. No accounts, no network, no analytics. The Mac app is sandboxed without the network entitlement.
 
 The method is Fawkes 1.0 (SAND Lab, University of Chicago): gradient steps in tanh space that push the face embedding away from the original while a DSSIM budget keeps the change hard to see. It raises the bar. It is not a guarantee, and the app says so.
 
@@ -18,7 +18,7 @@ The method is Fawkes 1.0 (SAND Lab, University of Chicago): gradient steps in ta
 | Path | What |
 |---|---|
 | `App/` | SwiftUI Mac app (macOS 27 only. iOS was dropped on 6 Dec 2026). `CloakModel` drives the flow. `EngineCheck.swift` is the debug `--engine-check` flag. |
-| `Packages/CloakEngine/` | The engine. `FaceNetGraph` (MPSGraph ResNet50 + loss + autodiff), `CloakOptimizer` (the Fawkes loop), `CloakEngine` (actor: Vision face finding, align, paste back). `CloakLayout.robust` is the app default, `.reference` is Fawkes' crop, `Photo` (decode, upright, PNG without metadata). `cloak-cli` for the spike and comparisons. |
+| `Packages/CloakEngine/` | The engine. `FaceNetGraph` (MPSGraph ResNet50 + loss + autodiff), `CloakOptimizer` (the Fawkes loop), `CloakEngine` (actor: Vision face finding, align, paste back), `AgeMask` (Vision landmarks to brighten/darken masks). `CloakLayout.robust` is the app default, `.reference` is Fawkes' crop, `Photo` (decode, upright, PNG without metadata). `cloak-cli` for the spike and comparisons. |
 | `Model/` | The converted model, `extractor_2.json` + `.bin` (fp16, 80 MB). Bundled as a folder. Git-ignored. Never publish it. |
 | `Tools/` | `convert_weights.py` (Keras .h5 to the app format, BatchNorm folded), `extract_model.py` (take the .h5 out of the archived Fawkes binary, md5-checked), `fawkes_reference.py` (run Python Fawkes, judge any cloaked image, `JUDGE_BOX=x,y,w,h` to force the judge's face box), `optimizer_parity.py`. `Tools/models/` holds the original .h5 files (git-ignored). |
 
@@ -50,7 +50,7 @@ swift test --package-path Packages/CloakEngine
 swift build -c release --package-path Packages/CloakEngine && Packages/CloakEngine/.build/release/cloak-cli cloak Model/extractor_2 <photo> mid out.png
 ```
 
-`--reference` (anywhere in `cloak-cli` arguments) uses Fawkes' exact single crop instead of the app's robust layout. `FACECLOAK_TRACE=1` prints every optimiser step. `FACECLOAK_LIMIT_LOW|MID|HIGH` override the per-pixel caps and `FACECLOAK_COLOUR` the colour share, for tuning. `FACECLOAK_SEED` and `FACECLOAK_ATTEMPTS` override the start.
+`--reference` (anywhere in `cloak-cli` arguments) uses Fawkes' exact single crop instead of the app's robust layout. `FACECLOAK_TRACE=1` prints every optimiser step. `FACECLOAK_LIMIT_LOW|MID|HIGH` override the per-pixel caps, `FACECLOAK_COLOUR` the colour share, `FACECLOAK_SMOOTH` the blur sigma, `FACECLOAK_DARKEN` the darkening share, `FACECLOAK_ZONEBRIGHT` the brightening allowed in age zones, and `FACECLOAK_AGEMASK=0` turns the landmark zones off, for tuning. `cloak-cli mask <weights> <photo> <out.png>` tints the zones: red where darkening is not allowed. `FACECLOAK_SEED` and `FACECLOAK_ATTEMPTS` override the start.
 
 `--open <file>` (debug) opens a photo at launch. `--engine-check` (debug) runs the model and optimiser on a synthetic picture and prints results.
 

@@ -23,11 +23,17 @@ public struct CloakLayout: Sendable {
     /// How much of the change may be colour rather than brightness (1 = any, as the reference).
     /// Shifts in hue show strongly on skin, brightness changes read as lighting.
     public let colourShare: Float
+    /// Gaussian blur (sigma, in working-square pixels) applied to the change, so it cannot form
+    /// thin lines. At this scale thin dark lines read as wrinkles and creases. 0 = off.
+    public let smoothing: Float
+    /// Darkening is capped at this fraction of the brightening cap. Dark patches read as shadow,
+    /// spots and age. Slight brightening reads as light. 1 = symmetric.
+    public let darkenShare: Float
 
     /// Exactly the reference method: one 112 crop of the face box plus a 30 pixel margin.
     public static let reference = CloakLayout(context: 112, contextScale: 0, views: [View(x: 0, y: 0, size: 112)],
                                               pasteInsideFaceOnly: true, faceMask: false, strengthLimits: false,
-                                              colourShare: 1)
+                                              colourShare: 1, smoothing: 0, darkenShare: 1)
 
     /// A 1.5x face square scored through four crops (reference-like, loose and tall, tight, shifted up),
     /// so the cloak still works when someone else's face finder crops the face differently.
@@ -35,11 +41,16 @@ public struct CloakLayout: Sendable {
         View(x: 20, y: 20, size: 120), View(x: 0, y: 0, size: 160),
         View(x: 27, y: 27, size: 106), View(x: 17, y: 6, size: 130),
     ], pasteInsideFaceOnly: false, faceMask: true, strengthLimits: true,
-       colourShare: ProcessInfo.processInfo.environment["FACECLOAK_COLOUR"].flatMap(Float.init) ?? 0.25)
+       colourShare: ProcessInfo.processInfo.environment["FACECLOAK_COLOUR"].flatMap(Float.init) ?? 0.15,
+       smoothing: ProcessInfo.processInfo.environment["FACECLOAK_SMOOTH"].flatMap(Float.init) ?? 3,
+       darkenShare: ProcessInfo.processInfo.environment["FACECLOAK_DARKEN"].flatMap(Float.init) ?? 0.25)
 
-    /// The soft oval, C x C, 1 inside the face and 0 outside, for the robust square
-    /// (face box = the middle two thirds). Elsewhere all ones.
-    public func maskValues() -> [Float] {
+    /// The default change mask, C x C x 2 (may brighten, may darken), used when face landmarks
+    /// are not available: a soft oval for the robust square (face box = the middle two thirds),
+    /// all ones for the reference layout.
+    public func maskValues() -> [Float] { ovalValues().flatMap { [$0, $0] } }
+
+    func ovalValues() -> [Float] {
         let c = context
         guard faceMask else { return [Float](repeating: 1, count: c * c) }
         let cx = Float(c) / 2, cy = Float(c) * 0.45
@@ -88,6 +99,7 @@ final class FaceNetGraph {
     let featureWeight: MPSGraphTensor     // "const_diff"
     let threshold: MPSGraphTensor         // DSSIM budget
     let limit: MPSGraphTensor             // largest change per pixel and channel, 0...255 units
+    let mask: MPSGraphTensor              // [1, C, C, 2], where the change may brighten / darken (0...1)
     private(set) var loss: MPSGraphTensor
     private(set) var gradient: MPSGraphTensor
     private(set) var dssim: MPSGraphTensor
@@ -120,6 +132,7 @@ final class FaceNetGraph {
         featureWeight = graph.placeholder(shape: [1], dataType: .float32, name: "featureWeight")
         threshold = graph.placeholder(shape: [1], dataType: .float32, name: "threshold")
         limit = graph.placeholder(shape: [1], dataType: .float32, name: "limit")
+        mask = graph.placeholder(shape: [1, shape[1], shape[2], 2], dataType: .float32, name: "mask")
 
         // Placeholder values so the stored properties are initialised before helper calls.
         let zero = graph.constant(0, dataType: .float32)
@@ -135,6 +148,7 @@ final class FaceNetGraph {
         let unclipped = fromTanh(graph.addition(sourceTanh, modifier, name: nil))
         // min/max rather than clamp: clamp's gradient came back as zero.
         var raw = graph.subtraction(unclipped, sourceRaw, name: nil)
+        if layout.smoothing > 0 { raw = smooth(raw, sigma: layout.smoothing) }
         if layout.colourShare < 1 {
             // Keep the brightness part, shrink the colour part: grey + share * (change - grey).
             let grey = graph.mean(of: raw, axes: [3], name: nil)
@@ -142,21 +156,25 @@ final class FaceNetGraph {
                 graph.subtraction(raw, grey, name: nil),
                 graph.constant(Double(layout.colourShare), dataType: .float32), name: nil), name: nil)
         }
-        let clipped: MPSGraphTensor
+        // Split into brightening and darkening, each capped and masked on its own.
+        let up = graph.maximum(raw, zero, name: nil), down = graph.minimum(raw, zero, name: nil)
+        let upCapped: MPSGraphTensor, downCapped: MPSGraphTensor
         if layout.strengthLimits {
             // Smooth cap, limit * tanh(change / limit): a hard clip passes no gradient once a pixel
             // reaches the cap, and with small caps the loop then cannot bring DSSIM back down.
-            clipped = graph.multiplication(limit, graph.tanh(
-                with: graph.division(raw, limit, name: nil), name: nil), name: nil)
+            func soft(_ x: MPSGraphTensor, _ cap: MPSGraphTensor) -> MPSGraphTensor {
+                graph.multiplication(cap, graph.tanh(with: graph.division(x, cap, name: nil), name: nil), name: nil)
+            }
+            let darkCap = graph.multiplication(limit, graph.constant(Double(layout.darkenShare), dataType: .float32), name: nil)
+            upCapped = soft(up, limit)
+            downCapped = soft(down, darkCap)
         } else {
-            clipped = graph.minimum(
-                graph.maximum(raw, graph.negative(with: limit, name: nil), name: nil),
-                limit, name: nil)
+            upCapped = graph.minimum(up, limit, name: nil)
+            downCapped = graph.maximum(down, graph.negative(with: limit, name: nil), name: nil)
         }
-        let side = NSNumber(value: layout.context)
-        let maskData = layout.maskValues().withUnsafeBufferPointer { Data(buffer: $0) }
-        let mask = graph.constant(maskData, shape: [1, side, side, 1], dataType: .float32)
-        let delta = graph.multiplication(clipped, mask, name: nil)
+        let masks = graph.split(mask, numSplits: 2, axis: 3, name: nil)
+        let delta = graph.addition(graph.multiplication(upCapped, masks[0], name: nil),
+                                   graph.multiplication(downCapped, masks[1], name: nil), name: nil)
         let adv = graph.addition(sourceRaw, delta, name: "cloaked")
         cloakedImage = adv
 
@@ -218,6 +236,27 @@ final class FaceNetGraph {
 
     /// Gaussian blur, valid padding, each colour channel on its own. (A grouped convolution
     /// gave wrong gradients here, so the channels are split and blurred one at a time.)
+    /// Separable Gaussian blur of each channel, same size out (zero padded).
+    private func smooth(_ t: MPSGraphTensor, sigma: Float) -> MPSGraphTensor {
+        let r = Int((3 * sigma).rounded(.up))
+        var k = (-r ... r).map { exp(-Float($0 * $0) / (2 * sigma * sigma)) }
+        let sum = k.reduce(0, +)
+        k = k.map { $0 / sum }
+        let data = k.withUnsafeBufferPointer { Data(buffer: $0) }
+        let n = NSNumber(value: k.count)
+        let kx = graph.constant(data, shape: [1, n, 1, 1], dataType: .float32)
+        let ky = graph.constant(data, shape: [n, 1, 1, 1], dataType: .float32)
+        let desc = MPSGraphConvolution2DOpDescriptor(
+            strideInX: 1, strideInY: 1, dilationRateInX: 1, dilationRateInY: 1, groups: 1,
+            paddingLeft: 0, paddingRight: 0, paddingTop: 0, paddingBottom: 0,
+            paddingStyle: .TF_SAME, dataLayout: .NHWC, weightsLayout: .HWIO)!
+        let channels = graph.split(t, numSplits: 3, axis: 3, name: nil).map { c in
+            graph.convolution2D(graph.convolution2D(c, weights: kx, descriptor: desc, name: nil),
+                                weights: ky, descriptor: desc, name: nil)
+        }
+        return graph.concatTensors(channels, dimension: 3, name: nil)
+    }
+
     private func blur(_ t: MPSGraphTensor) -> MPSGraphTensor {
         let desc = MPSGraphConvolution2DOpDescriptor(
             strideInX: 1, strideInY: 1, dilationRateInX: 1, dilationRateInY: 1, groups: 1,
@@ -415,9 +454,10 @@ final class FaceNetGraph {
     }
 
     func step(modifier m: [Float], sourceTanh s: MPSGraphTensorData, sourceEmbedding e: MPSGraphTensorData,
-              penalty: Float, featureWeight fw: Float, threshold th: Float, limit lim: Float) -> StepResult {
+              penalty: Float, featureWeight fw: Float, threshold th: Float, limit lim: Float,
+              mask mk: MPSGraphTensorData) -> StepResult {
         if stepExecutable == nil {
-            stepExecutable = executable([modifier, sourceTanh, sourceEmbedding, penaltyWeight, featureWeight, threshold, limit],
+            stepExecutable = executable([modifier, sourceTanh, sourceEmbedding, penaltyWeight, featureWeight, threshold, limit, mask],
                                         [loss, gradient, dssim, featureDistance, cloakedImage])
         }
         let c = NSNumber(value: context)
@@ -429,6 +469,7 @@ final class FaceNetGraph {
             featureWeight: tensorData([fw], shape: [1]),
             threshold: tensorData([th], shape: [1]),
             limit: tensorData([lim], shape: [1]),
+            mask: mk,
         ])
         return StepResult(loss: r[loss]![0], gradient: r[gradient]!, dssim: r[dssim]![0],
                           featureDistance: r[featureDistance]![0], cloaked: r[cloakedImage]!)

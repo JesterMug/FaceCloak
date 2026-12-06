@@ -72,6 +72,11 @@ case "gradcheck":
     let r = await engine.gradientCheck(face: face, modifier: mod, featureWeight: 1, threshold: 0.004)
     try r.gradient.withUnsafeBufferPointer { Data(buffer: $0) }.write(to: URL(fileURLWithPath: args[5]))
     print(String(format: "swift loss %.6g dssim %.6f fd %.6f", r.loss, r.dssim, r.distance))
+case "mask":
+    guard args.count >= 5 else { fail("mask <w> <img> <out.png>") }
+    let photo = try await engine.loadPhoto(URL(fileURLWithPath: args[3]))
+    try await engine.maskPreview(photo).pngData().write(to: URL(fileURLWithPath: args[4]))
+    print("wrote mask preview")
 case "face112":
     let photo = try await engine.loadPhoto(URL(fileURLWithPath: args[3]))
     let face = try await engine.alignedFace(photo)
