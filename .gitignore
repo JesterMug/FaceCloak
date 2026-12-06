@@ -1,0 +1,12 @@
+Model/*.bin
+Model/*.json
+build/
+.build/
+*.xcodeproj/xcuserdata/
+.DS_Store
+Tools/models/
+dist/
+*.dmg
+.swiftpm/
+__pycache__/
+*.pyc
