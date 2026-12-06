@@ -27,10 +27,8 @@ struct ResultView: View {
 
     /// How alike the face model finds the saved photo and the original, as a whole percentage.
     /// Uses the saved 8-bit photo, found and cropped again, when that worked.
-    /// Squared distance d between unit vectors gives cosine 1 - d / 2.
     private var match: Int {
-        let cosine = result.roundTripDistance.map { 1 - $0 / 2 } ?? result.cropCosine
-        return Int((max(0, cosine) * 100).rounded())
+        Int((max(0, result.matchScore) * 100).rounded())
     }
 
     var body: some View {
@@ -89,6 +87,20 @@ struct ResultView: View {
             } label: {
                 Text("Face match to the original")
                 Text("How closely the face model links the cloaked face to the original. Lower is better. An unchanged photo scores 100%.")
+            }
+            if result.isWeak {
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Weak protection at this strength")
+                            .font(.subheadline.weight(.semibold))
+                        Text(result.strength == .high
+                             ? "This face is hard to move without visible changes. The cloak still helps a little."
+                             : "The face model still finds this face close to the original. Try a stronger setting.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                }
             }
             LabeledContent("Strength") { Text(result.strength.title) }
             LabeledContent("Time") {

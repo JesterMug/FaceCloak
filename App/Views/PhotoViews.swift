@@ -36,9 +36,9 @@ extension CloakStrength {
     }
     var detail: LocalizedStringKey {
         switch self {
-        case .low: "Hardly visible. Lightest protection."
-        case .mid: "A good balance for most photos."
-        case .high: "Strongest protection. Faint texture may show on close look."
+        case .low: "Hardly visible. Light protection, weak on some photos."
+        case .mid: "Recommended. A good balance for most photos."
+        case .high: "Strongest protection. Faint mottling may show on skin."
         }
     }
 }
