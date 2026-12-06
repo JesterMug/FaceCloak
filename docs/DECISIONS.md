@@ -29,3 +29,15 @@
 **6 Dec 2026. Mac only.** The owner dropped iOS. The Simulator could not run the model, no real iPhone was available to test, and the 80 MB model plus about 0.9 GB of working memory suits a Mac better. The engine package is macOS-only too. Bringing iOS back means restoring the multiplatform target and testing memory on a device.
 
 **6 Dec 2026. Licence.** FaceCloak's code is MIT. The method and model are Fawkes (BSD-3, SAND Lab). Its notice is in `THIRD_PARTY_NOTICES.md` and inside the app bundle. The model files stay out of the repository.
+
+**7 Dec 2026. Visibility before strength (supersedes the ±15 limit for the app).** 0.1.0 made large faces look deformed even at Low (RESULTS section 5). Changes, all for the robust layout only (`--reference` keeps Fawkes exactly):
+- No `save_last_on_failed` fallback. A strength never goes over its own DSSIM budget. If the result barely moves the face (match cosine at least 0.6), the app says "Weak protection at this strength".
+- Per-strength cap on per-pixel change: Low 4, Mid 6, High 10 levels (Fawkes: 15 for all). Chosen by eye on a 664 px face. High 8 gave little over Mid (judge 1.45 against 1.37), 11 gave 1.67 with slightly more mottling.
+- The cap is smooth, limit x tanh(change / limit). A hard clip gives zero gradient at the cap, and with small caps the loop got stuck above the DSSIM budget (Low fell to 0.12).
+- Colour change held to a quarter of the brightness change. Hue shifts on skin were the most visible part (purple, green and grey patches).
+- A soft oval around the face (1 inside, smooth fall to 0) multiplies the change inside the graph. Hair, ears and background stay untouched and there is no square edge.
+- The scaled-up change is clamped to the cap again (vImage's resampling rings past it).
+- Steps: Low 40 to 80, Mid 75 to 100. The cap, not the budget, now limits most runs, so more steps find a better pattern within it.
+- Cost: about a third less movement on large faces, and FaceCloak no longer beats Fawkes at Medium on the worse crop. Honest trade: Fawkes' Medium and High change pixels by up to 24 levels.
+- Not done: exporting at a smaller size by default, or computing the change at a higher working resolution. The network sees the face at 112 px, so the change has to live at that scale whatever the working size.
+

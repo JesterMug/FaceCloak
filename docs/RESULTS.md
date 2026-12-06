@@ -29,6 +29,8 @@ Sections 1 and 2 used the single Fawkes crop (`--reference`). The app now uses t
 
 ## 3. Real face, end to end (6 Dec 2026)
 
+Measured with version 0.1.0 from the JPEG (FaceCloak decoded it with ImageIO, which differs from PIL by up to 41 levels, so its DSSIM here is inflated). Current numbers are in section 5.
+
 Photo: a public-domain NASA portrait, 2400x3000 JPEG. Face box from Vision 190x190, from MTCNN (Fawkes) 211x271, offset about 20 px.
 
 Both tools cloak the photo, then one judge measures every output the same way: find the face, crop it the Fawkes way, embed with both extractors, compare to the original. Squared L2 between unit embeddings (0 = same, 2 = unrelated). extractor_0 is the EfficientNet FaceCloak never trains against.
@@ -57,3 +59,38 @@ What this says:
 - Mac: builds, cloaks end to end in the app (load, face box, Medium and High, result, changes view, zoom). Save panel and Share were not driven.
 - iOS: dropped on 6 Dec 2026 (see DECISIONS). Before that it built and ran in the Simulator, where MPSGraph could not run the model.
 - `swift test`: 5 tests pass, two of them run the model.
+
+## 5. Visibility fix: large faces (7 Dec 2026)
+
+The owner tried 0.1.0 on their own photo: even Low made the face look deformed. Reproduced on a realistic headshot: the NASA portrait cropped and enlarged with Lanczos to 1924x2405, face 664 px (Vision), saved as PNG so both decoders read the same pixels.
+
+Cause: the change is computed on a 160 px square and scaled up about 6x. Fawkes' ±15 levels then become broad patches of light, shade and colour over the eyes, nose and mouth, which read as a different face shape. DSSIM hardly sees them (0.1.0 Low: 0.0033 at full size, inside its 0.004 budget). A second issue: when nothing within the budget moved the face past 0.3, the loop kept its last step, up to DSSIM 0.015 (about 4x Low's budget). It did not fire on this photo but could on others.
+
+Fix (see DECISIONS): no fallback past the budget, a smooth per-strength cap on per-pixel change (4 / 6 / 10 levels), colour change held to a quarter of the brightness change, a soft face oval, more steps for Low and Medium, a clamp after scaling up.
+
+Headshot, face box only. Round trip = FaceCloak re-finds the face in the saved PNG (Vision) and measures extractor_2 distance.
+
+| | Low | Medium | High |
+|---|---|---|---|
+| Round trip, 0.1.0 | 1.74 | 2.67 | 2.79 |
+| Round trip, now | 0.85 | 2.01 | 2.58 |
+| Judge, MTCNN crop, e2 (e0), 0.1.0 | 1.19 (0.71) | 2.14 (1.62) | 2.29 (1.77) |
+| Judge, MTCNN crop, e2 (e0), now | 0.72 (0.42) | 1.37 (0.96) | 1.94 (1.54) |
+| DSSIM full size, 0.1.0 / now | 0.0033 / 0.0028 | 0.0085 / 0.0065 | 0.0116 / 0.0101 |
+| DSSIM at 400x400, 0.1.0 / now | 0.0090 / 0.0076 | 0.0216 / 0.0223 | 0.0290 / 0.0333 |
+| Largest pixel change, 0.1.0 / now | 25 / 4 | 26 / 6 | 28 / 10 |
+| Time | 5.1 s | 5.8 s | 8.1 s |
+
+Peak memory 0.96 GB (cloak-cli). DSSIM barely moves between versions, which is the point: it was never the measure that caught the problem. Judged by eye at 1:1 and at 400x400 (`docs/images/before-after-400px.jpg`): 0.1.0 reshaped the face at every strength. Now Low looks unchanged, Medium shows faint mottling, High shows patchy shading.
+
+Original NASA photo (190 px face), redone from a PNG of the PIL-decoded pixels. The 0.1.0 numbers in section 3 were run from the JPEG, which ImageIO and PIL decode up to 41 levels apart, so FaceCloak's DSSIM there was inflated. Fawkes' were not (it decodes with PIL).
+
+| Judge crop | Version | Low | Medium | High |
+|---|---|---|---|---|
+| MTCNN | 0.1.0 | 1.20 (0.77) | 1.79 (1.57) | 2.08 (1.67) |
+| MTCNN | now | 0.47 (0.44) | 1.13 (0.87) | 1.71 (1.37) |
+| Vision | 0.1.0 | 1.53 (0.92) | 2.41 (1.68) | 2.80 (1.89) |
+| Vision | now | 0.92 (0.43) | 1.80 (1.07) | 2.34 (1.64) |
+
+Against Fawkes on the worse crop (Fawkes 0.16 / 1.60 / 1.60): now 0.47 / 1.13 / 1.71. FaceCloak no longer beats Fawkes at Medium. It changes the photo far less: largest pixel change 4 / 6 / 10 against Fawkes' 22 / 23 / 24.
+

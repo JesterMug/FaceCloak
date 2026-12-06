@@ -19,11 +19,17 @@ FaceCloak is a native SwiftUI port of [Fawkes](https://github.com/Shawn-Shan/faw
 
 A typical photo takes 3 to 10 seconds on an M2 Pro.
 
-| Strength | Visibility budget (DSSIM) | Steps | Notes |
-|---|---|---|---|
-| Low | 0.004 | 40 | Nearly invisible. Weakest protection. |
-| Medium | 0.012 | 75 | Recommended. Clean on most portraits. |
-| High | 0.017 | 150 | Strongest, but leaves visible blotches on skin. |
+| Strength | Visibility budget (DSSIM) | Largest change per pixel | Steps | Notes |
+|---|---|---|---|---|
+| Low | 0.004 | 4 levels | 80 | Hardly visible. Light protection, weak on some photos (the app says so). |
+| Medium | 0.012 | 6 levels | 100 | Recommended. Faint mottling on skin if you look closely. |
+| High | 0.017 | 10 levels | 150 | Strongest. Visible patchy shading on skin. |
+
+No strength ever goes over its own budget. When a strength can't move a face far within it, the result screen says the protection is weak instead of quietly changing the photo more.
+
+![Before and after the visibility fix, as a 400x400 profile picture](docs/images/before-after-400px.jpg)
+
+*Version 0.1.0 (top) against the current version (bottom) on a public-domain NASA portrait with a 664 px face.*
 
 ## Limits
 
@@ -32,6 +38,7 @@ Please read these. Cloaking is an arms race, and the defender moves first.
 - **Adaptive models can learn to see through it.** Radiya-Dixit, Hong, Carlini and Tramèr, ["Data Poisoning Won't Save You From Facial Recognition"](https://arxiv.org/abs/2106.14851) (ICLR 2022), show that a model trainer who knows about Fawkes-style cloaks can train robustly against them, and that newer face models, trained after the cloak was made, are often unaffected by it. A cloak you publish today must hold against every model built in the future. It probably won't.
 - **It only targets one face model.** FaceCloak optimises against Fawkes' `extractor_2` (a ResNet50). Fawkes also uses a second model (`extractor_0`, EfficientNet-B5) at Medium and High. FaceCloak does not yet. Transfer to other models is partial (see [Results](#results)).
 - **Crops matter.** A cloak tuned to one face crop weakens when a scraper crops the face differently. FaceCloak optimises over four crops at once to reduce this, but it cannot cover every detector.
+- **Invisible and strong pull against each other.** To keep faces looking like themselves, FaceCloak changes them less than Fawkes does. On some photos Low barely moves the face, and the app says so.
 - **Recompression weakens it.** Sites that heavily resize or JPEG-compress uploads blur the change. FaceCloak saves PNG to avoid adding loss itself.
 - **One face per photo.** The largest face is cloaked. Others are left alone.
 - **Photos already online stay as they are.** Cloaking helps only for photos you publish from now on, and only if most of your new photos are cloaked.
@@ -44,9 +51,10 @@ Use **Medium** unless you have a reason not to. High is stronger against the mod
 |---|---|
 | Face finding | Apple Vision `DetectFaceRectanglesRequest`. Largest face, at least 30 px. |
 | Face model | Fawkes `extractor_2`: Keras ResNet50 plus a 512-d dense head, BatchNorm folded into the convolutions at conversion time, stored as fp16 (80 MB). Rebuilt layer by layer in MPSGraph. Output matches TensorFlow to cosine 1.000000 (fp32) and 0.99998 (fp16). |
-| Optimiser | The Fawkes 1.0.4 loop, ported exactly: perturbation in tanh space, ±15 limit per pixel, loss = penalty × max(DSSIM − budget, 0)² − weight × feature distance, Adadelta with a sign-step restart, adaptive weighting around the budget. Gradients come from MPSGraph automatic differentiation (checked against TensorFlow: cosine 1.0000). |
+| Optimiser | The Fawkes 1.0.4 loop: perturbation in tanh space, loss = penalty × max(DSSIM − budget, 0)² − weight × feature distance, Adadelta with a sign-step restart, adaptive weighting around the budget. Gradients come from MPSGraph automatic differentiation (checked against TensorFlow: cosine 1.0000). |
+| Visibility limits | Fawkes lets every pixel move ±15 levels. On a large face that change is scaled up into broad patches of light, shade and colour that read as a different face shape, and DSSIM barely notices them. FaceCloak caps the change per strength (4, 6, 10 levels) with a smooth cap that keeps gradients alive, keeps it mostly to brightness (colour at a quarter), and fades it out with a soft oval around the face so hair, ears and background stay untouched. All three are part of the graph, so the optimiser plans for them. The `--reference` mode in `cloak-cli` keeps Fawkes' exact behaviour. |
 | Robust crops | Instead of Fawkes' single crop, FaceCloak works on a square 1.5x the face box, scaled to 160 px, and averages the feature loss over four shifted and scaled 112 px crops of it. Crops are differentiable sampling-matrix products inside the graph. |
-| Seeds | Three seeded starts per photo, keeping the one that moved the face furthest within budget. Same photo and strength give the same output. |
+| Seeds | Three seeded starts per photo, keeping the one that moved the face furthest within budget. Same photo and strength give the same output. Never a fallback past the budget. |
 | Output | The change is pasted back into the full-resolution photo. The rest of the photo is untouched. PNG without metadata. |
 | Score | The result screen re-finds the face in the cloaked photo, crops it the way Fawkes does, and reports how closely the model still matches it to the original (100% = unchanged). |
 
@@ -73,19 +81,28 @@ Measured on an M2 Pro against Python Fawkes 1.0.4 (TensorFlow 2.15, CPU). Full d
 | Medium | 3.19, 3.20, 3.30 | 3.29 | 24 s / 2.8 s |
 | High | 3.37, 3.46, 3.73 | 3.52 | 47 s / 4.9 s |
 
-**Real photo, end to end** (public-domain NASA portrait). Each output was judged with two different face crops, the one Fawkes' own detector (MTCNN) finds and the one Apple Vision finds. Brackets: the second Fawkes model, which FaceCloak never trains against.
+**Real photo, end to end** (public-domain NASA portrait, 190 px face). Each output was judged with two different face crops, the one Fawkes' own detector (MTCNN) finds and the one Apple Vision finds. Brackets: the second Fawkes model, which FaceCloak never trains against.
 
 | Judge crop | Tool | Low | Medium | High |
 |---|---|---|---|---|
 | MTCNN | Python Fawkes | 0.66 (0.17) | 2.06 (2.24) | 2.78 (2.52) |
-| MTCNN | FaceCloak | 1.13 (0.67) | 2.03 (1.37) | 2.07 (1.89) |
+| MTCNN | FaceCloak | 0.47 (0.44) | 1.13 (0.87) | 1.71 (1.37) |
 | Vision | Python Fawkes | 0.16 (0.14) | 1.60 (1.64) | 1.60 (1.55) |
-| Vision | FaceCloak | 1.64 (0.94) | 2.29 (1.64) | 2.76 (1.92) |
+| Vision | FaceCloak | 0.92 (0.43) | 1.80 (1.07) | 2.34 (1.64) |
 
-- On the worst of the two crops, FaceCloak moves the face further than Fawkes at every strength (Low 1.13 against 0.16, Medium 2.03 against 1.60, High 2.07 against 1.60).
-- On Fawkes' own crop, Fawkes leads at High, helped by its second model.
-- FaceCloak changes the face slightly more (face DSSIM at Medium 0.012 against 0.010).
-- Python Fawkes took 13 / 78 / 156 s and up to 2.9 GB. FaceCloak took 3 / 4 / 8 s and about 0.9 GB.
+- On the worse of the two crops: Low 0.47 against Fawkes 0.16, Medium 1.13 against 1.60, High 1.71 against 1.60. Fawkes is stronger at Medium and on its own crop.
+- FaceCloak's largest change to any pixel is 4 / 6 / 10 levels. Fawkes' is 22 to 24.
+- Python Fawkes took 13 / 78 / 156 s and up to 2.9 GB. FaceCloak took 3 / 5 / 8 s and under 1 GB.
+
+**Large face** (the same portrait cropped and enlarged so the face is 664 px, like a modern headshot), MTCNN crop:
+
+| | Low | Medium | High |
+|---|---|---|---|
+| FaceCloak 0.1.0 | 1.19 (0.71) | 2.14 (1.62) | 2.29 (1.77) |
+| FaceCloak now | 0.72 (0.42) | 1.37 (0.96) | 1.94 (1.54) |
+| Largest pixel change, 0.1.0 / now | 25 / 4 | 26 / 6 | 28 / 10 |
+
+Version 0.1.0 visibly reshaped faces this size at every strength. The current version gives up about a third of the movement to stay hard to see.
 
 These numbers come from one photo and the models the tools themselves use. They say the port is faithful and fast. They do not say any real-world system is fooled.
 

@@ -50,7 +50,7 @@ swift test --package-path Packages/CloakEngine
 swift build -c release --package-path Packages/CloakEngine && Packages/CloakEngine/.build/release/cloak-cli cloak Model/extractor_2 <photo> mid out.png
 ```
 
-`--reference` (anywhere in `cloak-cli` arguments) uses Fawkes' exact single crop instead of the app's robust layout. `FACECLOAK_TRACE=1` prints every optimiser step. `FACECLOAK_SEED` and `FACECLOAK_ATTEMPTS` override the start.
+`--reference` (anywhere in `cloak-cli` arguments) uses Fawkes' exact single crop instead of the app's robust layout. `FACECLOAK_TRACE=1` prints every optimiser step. `FACECLOAK_LIMIT_LOW|MID|HIGH` override the per-pixel caps and `FACECLOAK_COLOUR` the colour share, for tuning. `FACECLOAK_SEED` and `FACECLOAK_ATTEMPTS` override the start.
 
 `--open <file>` (debug) opens a photo at launch. `--engine-check` (debug) runs the model and optimiser on a synthetic picture and prints results.
 
